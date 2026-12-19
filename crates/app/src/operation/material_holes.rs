@@ -6,6 +6,8 @@
 //! commercial CAM workflows; no vendor source was consulted.
 
 use super::*;
+// #7641: the reader of a refusal - the app's Source row or the MCP key.
+use super::detect_source::HintFor;
 
 #[path = "hole_brep.rs"]
 mod hole_brep;
@@ -123,7 +125,21 @@ pub fn detect_holes(
     setup: Option<&str>,
     src: &SrcRef,
 ) -> Result<DetectedHoles, String> {
-    detect_holes_filtered(world, name, params, setup, src, &super::HoleFilter::default())
+    detect_holes_with(world, name, params, setup, src, &super::HoleFilter::default(), HintFor::Mcp)
+}
+
+/// Detect holes as the app's "Detect holes" button does (#7641): the same
+/// rule and the same stored holes as [`detect_holes`], but a stock-source
+/// refusal names the operation page's Source row instead of the MCP
+/// `add_operation` key `source: "<model>"`, which a person cannot use.
+pub fn detect_holes_for_app(
+    world: &World,
+    name: &str,
+    params: &OpParams,
+    setup: Option<&str>,
+    src: &SrcRef,
+) -> Result<DetectedHoles, String> {
+    detect_holes_with(world, name, params, setup, src, &super::HoleFilter::default(), HintFor::App)
 }
 
 /// Detect holes with an optional diameter/type filter (#6131).
@@ -134,6 +150,20 @@ pub fn detect_holes_filtered(
     setup: Option<&str>,
     src: &SrcRef,
     filter: &super::HoleFilter,
+) -> Result<DetectedHoles, String> {
+    detect_holes_with(world, name, params, setup, src, filter, HintFor::Mcp)
+}
+
+/// The one detection rule behind both entry points; `reader` words only the
+/// stock-source refusal (#7641), never a stored hole.
+fn detect_holes_with(
+    world: &World,
+    name: &str,
+    params: &OpParams,
+    setup: Option<&str>,
+    src: &SrcRef,
+    filter: &super::HoleFilter,
+    reader: HintFor,
 ) -> Result<DetectedHoles, String> {
     let mut params = params.clone();
     // #985: an external Thread operation lists bosses, read the same way.
@@ -146,7 +176,10 @@ pub fn detect_holes_filtered(
             found.retain(|h| filter.matches_diameter(2.0 * h.radius));
         }
         if found.is_empty() {
-            let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
+            let (place, hint) = (
+                super::detect_source::searched(src),
+                super::detect_source::stock_hint(world, name, src, reader),
+            );
             return Err(format!("no upright round bosses found in {place} - an external thread is milled on one{hint}"));
         }
         *holes = found;
@@ -198,7 +231,10 @@ pub fn detect_holes_filtered(
             };
             return Err(format!("{lead}: {}", notes.join("; ")));
         }
-        let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
+        let (place, hint) = (
+            super::detect_source::searched(src),
+            super::detect_source::stock_hint(world, name, src, reader),
+        );
         let what = if is_drill { "drilled holes" } else { "Z-axis holes" };
         let note = if is_drill { "Z or radial" } else { "this ride reads only those" };
         return Err(format!("no {what} found in {place} - {note}{hint}"));

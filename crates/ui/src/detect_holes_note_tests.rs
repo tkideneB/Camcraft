@@ -10,9 +10,10 @@ use camcraft_app::commands::{AddTool, CreateOperation, ImportModel};
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::model;
 use camcraft_app::operation::{Height, OpParams, SrcRef};
+use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 
-use crate::state::{ErrorScope, State, UiTarget};
+use crate::state::{CommandKind, ErrorScope, State, UiTarget};
 
 /// A Ø10 bull-nose with a 4.999 mm corner (the catalog's `BB-1000-R1`
 /// with its corner opened up). Its flat bottom is R0.001, so at a flat
@@ -250,13 +251,9 @@ fn detect_holes_on_a_bore_op_with_only_a_hole_past_the_ring_budget_is_refused() 
     );
 }
 
-/// #2496: a Drill op with the 6 mm catalog drill on the plate.
-fn drill_state(cells: &[Cell]) -> State {
-    let mut state = State::new();
-    state.history.execute(&state.world, ImportModel::from_mesh("Plate", plate(cells)));
-    let tool = catalog().into_iter().find(|(n, _)| *n == "DR-0600").map(|(_, t)| t).expect("catalog DR-0600");
-    state.history.execute(&state.world, AddTool::new(&state.world, "DR-0600", tool).expect("tool"));
-    let params = OpParams::Drill {
+/// The 6 mm catalog drill's Drill parameters with no holes stored yet.
+fn drill_params() -> OpParams {
+    OpParams::Drill {
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(10.0),
@@ -271,12 +268,60 @@ fn drill_state(cells: &[Cell]) -> State {
         break_through: None,
         break_through_from: camcraft_app::drilling::BreakThroughFrom::FullDiameter,
         picks: Default::default(),
-    };
+    }
+}
+
+/// #2496: a Drill op with the 6 mm catalog drill on the plate.
+fn drill_state(cells: &[Cell]) -> State {
+    let mut state = State::new();
+    state.history.execute(&state.world, ImportModel::from_mesh("Plate", plate(cells)));
+    let tool = catalog().into_iter().find(|(n, _)| *n == "DR-0600").map(|(_, t)| t).expect("catalog DR-0600");
+    state.history.execute(&state.world, AddTool::new(&state.world, "DR-0600", tool).expect("tool"));
+    let params = drill_params();
     let src = SrcRef::Entity("Plate".into());
     state.history.execute(&state.world, CreateOperation::new(&state.world, "DRL", "DR-0600", src, params).expect("create"));
     state.ui_target = UiTarget::Operation("DRL".into());
     state.sync_ops_ui();
     state
+}
+
+/// #7641: a box stock, one model to pick, and a Drill op whose Source is
+/// still the stock (a new Drill's default).
+fn stock_source_state() -> State {
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::SetStock {
+        shape: StockShape::Box { dx: 120.0, dy: 120.0, dz: 10.0 },
+        pos: [0.0, 0.0, 0.0],
+        yaw_deg: 0.0,
+    });
+    state.drain_actions();
+    state.history.execute(&state.world, ImportModel::from_mesh("Plate", plate(&[(4.0, None)])));
+    let tool = catalog().into_iter().find(|(n, _)| *n == "DR-0600").map(|(_, t)| t).expect("catalog DR-0600");
+    state.history.execute(&state.world, AddTool::new(&state.world, "DR-0600", tool).expect("tool"));
+    state.history.execute(
+        &state.world,
+        CreateOperation::new(&state.world, "DRL", "DR-0600", SrcRef::Stock, drill_params()).expect("create"),
+    );
+    state.ui_target = UiTarget::Operation("DRL".into());
+    state.sync_ops_ui();
+    state
+}
+
+#[test]
+fn detect_holes_on_a_stock_source_names_the_source_row_not_the_mcp_key() {
+    // #7641: the app's refusal names the Source row at the top of the
+    // operation page - a control the person can reach. The MCP
+    // `source: "<model>"` key stays in the tool's own wording
+    // (`crates/app/tests/mcp.rs`), never here.
+    let mut state = stock_source_state();
+    state.detect_holes("DRL");
+    state.drain_actions();
+    let msg = state.error_for(ErrorScope::Operation).unwrap_or_default();
+    assert!(
+        msg.contains("'DRL' reads the stock, not a model: set Source to Plate at the top of this operation"),
+        "{msg}"
+    );
+    assert!(!msg.contains("source: "), "the app does not speak the MCP key: {msg}");
 }
 
 #[test]

@@ -8,6 +8,13 @@
 //! at once, is refused by name. The caller commits the new list as one
 //! undoable `EditOperationParams`, as Detect holes does.
 //!
+//! #7642: a new Drill, Bore or Thread reads the stock, so the obvious
+//! first click - a hole on the part - is refused. When the operation
+//! reads the stock and holds no hole yet, the pick follows the part it
+//! is on: the result names that source and the caller commits the move
+//! in the same undo step. A list that already holds stock holes keeps the
+//! refusal, and so does a pick that names no part.
+//!
 //! Provenance: our own pick rule over this crate's mesh hole recogniser
 //! (`drilling::recognize`); a point-on-cylinder test by plain circle
 //! geometry. No vendor material.
@@ -45,6 +52,10 @@ pub struct HolePick<'a> {
 pub struct PickedHole {
     /// The operation's params with the new hole list.
     pub params: OpParams,
+    /// #7642: the source the pick moved the operation onto, when it had
+    /// to (the stock read followed to the part the pick is on). The
+    /// caller commits it in the same undo step as the list.
+    pub src: Option<SrcRef>,
     /// The hole that was added or removed.
     pub hole: Hole,
     /// `true` when the hole went in, `false` when it came out.
@@ -176,8 +187,22 @@ pub fn pick_hole(
     if !at.iter().all(|v| v.is_finite()) {
         return Err(format!("{label}: that pick has no finite position"));
     }
+    // #7642: the pick follows the part it is on while the operation still
+    // reads the stock and holds no hole; every other pick reads its own
+    // source, so an operation that already names a model keeps refusing.
+    let follow = super::hole_pick_follow::follows_pick(world, src, picked, !list.is_empty());
+    let src = follow.as_ref().unwrap_or(src);
     if let Some(why) = picked.and_then(|p| source_problem(world, setup, src, p)) {
-        return Err(format!("{label}: {why}"));
+        // #7642: name the move that lets the pick land, so that refusal
+        // is not a dead end either.
+        let hint = match (src, picked.and_then(|p| super::hole_pick_follow::source_part(world, p))) {
+            (SrcRef::Stock, Some(part)) => format!(
+                "; '{part}' is a part - set the Source to it to pick its {what} (this list already holds {} of the stock)",
+                list.len()
+            ),
+            _ => String::new(),
+        };
+        return Err(format!("{label}: {why}{hint}"));
     }
     if let Some(i) = the_one(list, at, what).map_err(|e| format!("{label}: {e}"))? {
         if action == HolePickAction::Add {
@@ -201,8 +226,18 @@ pub fn pick_hole(
         if action == HolePickAction::Remove {
             return Err(nothing_to_remove());
         }
+        // #7642: a pick that does not say which model it is on cannot
+        // move the stock read onto a part, so the refusal names the parts
+        // to choose from.
+        let hint = match picked {
+            None if matches!(src, SrcRef::Stock) => format!(
+                " - this operation reads the stock: name the model the {one} is on so the Source can follow it ({})",
+                super::hole_pick_follow::parts_named(world)
+            ),
+            _ => String::new(),
+        };
         return Err(format!(
-            "{label}: that pick is on no {shape} of the source - pick the round wall or the round edge of one; a flat face, a cross hole or a wall that is not round is not taken"
+            "{label}: that pick is on no {shape} of the source - pick the round wall or the round edge of one; a flat face, a cross hole or a wall that is not round is not taken{hint}"
         ));
     };
     let Some(hole) = found.get(i).copied() else {
@@ -220,6 +255,7 @@ pub fn pick_hole(
     }
     let mut picked = add(world, name, params, hole, label)?;
     picked.notes.splice(0..0, ring_note);
+    picked.src = follow;
     Ok(picked)
 }
 
@@ -248,7 +284,7 @@ fn remove(params: &OpParams, list: &[Hole], i: usize, label: &str) -> Result<Pic
     }
     // A start or exit point keeps its hole, or the removal is refused.
     super::hole_pick_order::picks_follow(params, &next, Some(i), label)?;
-    Ok(PickedHole { params: next, hole, added: false, number: i + 1, notes: Vec::new() })
+    Ok(PickedHole { params: next, src: None, hole, added: false, number: i + 1, notes: Vec::new() })
 }
 
 fn add(world: &World, name: &str, params: &OpParams, hole: Hole, label: &str) -> Result<PickedHole, String> {
@@ -271,7 +307,7 @@ fn add(world: &World, name: &str, params: &OpParams, hole: Hole, label: &str) ->
     }
     // A new hole nearer a start or exit point would take that point over.
     super::hole_pick_order::picks_follow(params, &next, None, label)?;
-    Ok(PickedHole { params: next, hole, added: true, number, notes })
+    Ok(PickedHole { params: next, src: None, hole, added: true, number, notes })
 }
 
 fn holes_mut(params: &mut OpParams) -> Option<&mut Vec<Hole>> {

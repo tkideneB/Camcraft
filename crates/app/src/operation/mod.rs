@@ -115,6 +115,7 @@ mod detect_source;
 mod drill_size;
 // #6098: one picked hole in or out of a Drill, Bore or Thread list.
 mod hole_pick;
+mod hole_pick_follow;
 mod hole_pick_order;
 pub use hole_pick::{HolePick, HolePickAction, PickedHole, hole_pick_frame_problem, on_hole_wall, pick_hole};
 // #6131: group detected holes by diameter and type; plan one op per group.

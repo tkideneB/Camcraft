@@ -24,6 +24,8 @@ mod spindle_gate;
 mod meta;
 // #6883: the params patch of the create and edit doors.
 pub(crate) mod params_patch;
+// #7642: the hole pick's one undo step (list + source move).
+mod pick;
 mod recipe;
 mod record_failure;
 mod regenerate;
@@ -44,5 +46,6 @@ pub use geometry::SetOperationGeometry;
 pub(crate) use geometry::valid_pick;
 pub use record_failure::{record_refusal, GenRead, RecordGenerationFailure};
 pub use meta::{MarkOperationReviewed, RenameOperation, ReorderOperation};
+pub use pick::commit_hole_pick;
 pub use recipe::ApplyCutRecipe;
 pub use setup_order::ReorderSetup;

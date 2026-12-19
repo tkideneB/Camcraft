@@ -10,7 +10,7 @@
 use super::edit::find_op;
 use super::setup_tools::cmd_err;
 use super::tools::{opt_str, req_str, Tool};
-use crate::commands::EditOperationParams;
+use crate::commands::{commit_hole_pick, EditOperationParams};
 use crate::model;
 use crate::operation::{self, HolePick, HolePickAction, OpParams};
 use crate::script::Env;
@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 pub(super) const TOOLS: &[Tool] = &[
     Tool {
         name: "add_picked_hole",
-        description: "Add ONE hole to a Drill, Bore or Thread operation's hole list by a point on it, as a viewport click does. at [x, y, z] (mm, the operation's setup frame) is a point on the hole's round wall or on its round edge; the hole's centre, axis (Z) and diameter come from the hole that recognition finds in the operation's source there, never from the point. An external Thread picks an upright boss the same way. model, when given, must be the operation's source. A point on no recognised hole, on two walls at once, or on a hole already in the list is refused by name and changes nothing; a Bore refuses a hole its tool cannot make. One undo step.",
+        description: "Add ONE hole to a Drill, Bore or Thread operation's hole list by a point on it, as a viewport click does. at [x, y, z] (mm, the operation's setup frame) is a point on the hole's round wall or on its round edge; the hole's centre, axis (Z) and diameter come from the hole that recognition finds in the operation's source there, never from the point. An external Thread picks an upright boss the same way. model, when given, names the model the point is on: while the operation still reads the stock and holds no hole it moves the Source onto that model in the same undo step, and otherwise it must be the operation's source. A point on no recognised hole, on two walls at once, or on a hole already in the list is refused by name and changes nothing; a Bore refuses a hole its tool cannot make. One undo step.",
         schema: s_pick,
         run: add_picked_hole,
     },
@@ -38,7 +38,7 @@ fn s_pick() -> Value {
         "properties": {
             "name": { "type": "string", "description": "Operation name (key or label)." },
             "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "A point on the hole's wall or round edge, [x, y, z] in mm." },
-            "model": { "type": "string", "description": "The model the point is on (optional; must be the operation's source)." }
+            "model": { "type": "string", "description": "The model the point is on (optional): while the operation reads the stock and holds no hole, the pick moves the Source onto it; otherwise it must be the operation's source." }
         },
         "required": ["name", "at"]
     })
@@ -83,7 +83,9 @@ fn run(env: &mut Env, a: &Map<String, Value>, action: HolePickAction) -> Result<
         _ => 0,
     };
     let h = done.hole;
-    store_params(env, &key, done.params)?;
+    // #7642: the list and, when the pick followed the part it is on, the
+    // source move land as one undo step.
+    commit_hole_pick(&env.world, &mut env.history, &key, &done.params, done.src.as_ref()).map_err(cmd_err)?;
     Ok(json!({
         "operation": key,
         "added": done.added,

@@ -166,8 +166,8 @@ pub use move_model::MoveModel;
 pub use operation::{
     ApplyCutRecipe, ChangeOperationKind, ClearToolpath, CreateOperation, DeleteOperation, EditOperationLinks,
     EditOperationParams, FinishedRound, GenRead, GenerateOperation, MarkOperationReviewed, PasteOperation,
-    record_refusal, RecordGenerationFailure, RegenerateAll, RegenerateBatch, RegenerateRound, RenameOperation, ReorderOperation,
-    FinishedProgramRound, ProgramBatch, ProgramRound, RegenerateProgram,
+    commit_hole_pick, record_refusal, RecordGenerationFailure, RegenerateAll, RegenerateBatch, RegenerateRound,
+    RenameOperation, ReorderOperation, FinishedProgramRound, ProgramBatch, ProgramRound, RegenerateProgram,
     SetOperationDoNotTouch, SetOperationGeometry, StagedGeneration,
 };
 // #4444: the live progress of a background generation, for the UI.

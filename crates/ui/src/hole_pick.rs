@@ -8,14 +8,16 @@
 //! Each landed pick is one undoable `EditOperationParams` built on the
 //! STORED operation, with only its hole list changed; while the page holds
 //! edits that are not applied, a pick is refused by name, so it never
-//! commits them and never drops them (review of #6134).
+//! commits them and never drops them (review of #6134). #7642: a pick on a
+//! part while the operation still reads the stock moves the Source onto
+//! that part in the same undo step, so the Source row shows the change.
 //!
 //! Provenance: our own viewport pick over general CAM hole selection; no
 //! vendor material consulted.
 
-use camcraft_app::commands::EditOperationParams;
+use camcraft_app::commands;
 use camcraft_app::model;
-use camcraft_app::operation::{self, HolePick, HolePickAction, OpParams};
+use camcraft_app::operation::{self, HolePick, HolePickAction, OpParams, SrcRef};
 use camcraft_app::pick::FeaturePick;
 use camcraft_app::units;
 
@@ -32,15 +34,18 @@ pub const STOP_PICKING: &str = "Stop picking holes";
 pub struct Picked {
     pub name: String,
     pub params: OpParams,
+    /// #7642: the source the pick moved the operation onto, when it did.
+    pub src: Option<SrcRef>,
     pub said: String,
 }
 
-/// Store one picked hole as one undoable edit (the `PickedHole` command).
+/// Store one picked hole as one undoable edit (the `PickedHole` command):
+/// the hole list and, when the pick followed the part it is on, the source
+/// move with it - one `Ctrl+Z` puts both back.
 pub(crate) fn apply(state: &mut State, picked: Picked) {
-    let Picked { name, params, said } = picked;
-    match EditOperationParams::new(&state.world, &name, params) {
-        Ok(command) => {
-            state.history.execute(&state.world, command);
+    let Picked { name, params, src, said } = picked;
+    match commands::commit_hole_pick(&state.world, &mut state.history, &name, &params, src.as_ref()) {
+        Ok(()) => {
             state.doc_version += 1;
             *state.status = said;
         }
@@ -143,12 +148,17 @@ pub fn take(state: &mut State, found: &FeaturePick) {
         units::len(2.0 * h.radius, u, 3),
         u.as_str(),
     );
+    // #7642: the pick took the part as the source; say so here, since the
+    // Source row only re-mirrors once the edit lands.
+    if let Some(SrcRef::Entity(part)) = &done.src {
+        said.push_str(&format!("; Source set to '{part}'"));
+    }
     for note in &done.notes {
         said.push_str("; ");
         said.push_str(note);
     }
     state.op_ui.params = done.params.clone();
-    state.pending.push_back(CommandKind::PickedHole(Picked { name, params: done.params, said }));
+    state.pending.push_back(CommandKind::PickedHole(Picked { name, params: done.params, src: done.src, said }));
 }
 
 /// Remove one axial hole by 0-based index from the open Drill, Bore or Thread
@@ -190,6 +200,7 @@ pub(crate) fn remove_at(state: &mut State, name: &str, index: usize) {
         state.pending.push_back(CommandKind::PickedHole(Picked {
             name: name.to_owned(),
             params: next,
+            src: None,
             said,
         }));
     } else {

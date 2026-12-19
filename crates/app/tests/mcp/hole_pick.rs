@@ -252,3 +252,100 @@ fn a_hole_under_the_start_or_exit_point_is_not_removed_by_a_pick() {
     assert!(why.contains("hole 1 is the first hole"), "the last hole under the start point: {why}");
     assert_eq!(holes(&mut one, "drill"), vec![h], "it stays listed");
 }
+
+/// The source `get_job` reports for one operation: `"stock"` or the part.
+fn source(c: &mut Client, key: &str) -> Value {
+    let job = c.ok("get_job", json!({}));
+    job["operations"]
+        .as_array()
+        .and_then(|o| o.iter().find(|o| o["name"] == key))
+        .map(|o| o["source"].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// A document with `STEP` imported, a stock box and a Drill that names no
+/// source, so it reads the stock (#3544) - the reporter's #7642 case, with
+/// the picked point read off a reference Drill that already reads the part.
+fn stock_reading_drill(tag: &str) -> (Client, String, Vec<Value>) {
+    let (mut reference, _) = milling_test("drill", true);
+    let all = holes(&mut reference, "drill");
+    assert!(!all.is_empty(), "{tag}: the part has holes to pick");
+    let mut c = Client::new();
+    c.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
+    let model = c.ok("import_model", json!({ "path": STEP }))["model"].as_str().expect("the model's name").to_owned();
+    c.ok("set_stock", json!({ "box": { "dx": 120.0, "dy": 120.0, "dz": 20.0 } }));
+    c.ok("add_tool", json!({ "catalog": "DR-0400" }));
+    c.ok("add_operation", json!({ "kind": "drill", "tool": "DR-0400", "name": "H1" }));
+    assert_eq!(source(&mut c, "H1"), json!("stock"), "{tag}: a new hole operation reads the stock");
+    assert!(holes(&mut c, "drill").is_empty(), "{tag}: and holds no hole yet");
+    (c, model, all)
+}
+
+/// #7642: a new Drill reads the stock, so its first click - a hole on the
+/// part - was refused. The pick now follows the part it is on, and the
+/// move lands with the list as one undo step.
+#[test]
+fn a_stock_reading_hole_operation_follows_the_pick_onto_the_part_it_is_on() {
+    let (mut c, model, all) = stock_reading_drill("follow");
+    let h = all[0].clone();
+    let out = c.ok("add_picked_hole", json!({ "name": "H1", "at": wall_point(&h), "model": model }));
+    assert_eq!(out["added"], json!(true), "{out}");
+    assert_eq!(out["holes"], json!(1), "{out}");
+    assert_eq!(
+        out["hole"]["diameter"].as_f64(),
+        Some(2.0 * num(&h, "radius")),
+        "the picked hole is the recognised hole of the part: {out}"
+    );
+    assert_eq!(source(&mut c, "H1"), json!({ "model": model }), "the Source followed the pick");
+
+    // One undo puts back both the list and the source read.
+    c.ok("undo", json!({}));
+    assert!(holes(&mut c, "drill").is_empty(), "one undo drops the picked hole");
+    assert_eq!(source(&mut c, "H1"), json!("stock"), "and puts the stock read back");
+}
+
+/// #7642: a pick that does not say which model it is on cannot move the
+/// stock read, so the refusal names the parts to choose from - and a name
+/// that is no part keeps the plain refusal. Neither changes anything.
+#[test]
+fn a_stock_reading_pick_that_names_no_part_is_refused_by_name() {
+    let (mut c, model, all) = stock_reading_drill("unnamed");
+    let at = wall_point(&all[0]);
+    let why = c.refused("add_picked_hole", json!({ "name": "H1", "at": at }));
+    assert!(why.contains("on no round Z-axis hole"), "{why}");
+    assert!(why.contains("name the model the hole is on"), "the refusal names the move: {why}");
+    assert!(why.contains(&model), "and the parts to choose from: {why}");
+    let why = c.refused("add_picked_hole", json!({ "name": "H1", "at": at, "model": "no such model" }));
+    assert!(why.contains("not the source"), "{why}");
+    assert_eq!(source(&mut c, "H1"), json!("stock"), "a refusal leaves the Source");
+    assert!(holes(&mut c, "drill").is_empty(), "a refusal changes nothing");
+}
+
+/// #7642: a list that already holds holes of the stock keeps the refusal -
+/// re-reading the whole operation is the user's move, not the click's -
+/// and the refusal names the switch that would let the pick land.
+#[test]
+fn a_stock_reading_list_that_already_holds_holes_names_the_switch() {
+    let (mut reference, _) = milling_test("drill", true);
+    let all = holes(&mut reference, "drill");
+    let mut c = Client::new();
+    c.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
+    let model = c.ok("import_model", json!({ "path": STEP }))["model"].as_str().expect("the model's name").to_owned();
+    c.ok("set_stock", json!({ "box": { "dx": 120.0, "dy": 120.0, "dz": 20.0 } }));
+    c.ok("add_tool", json!({ "catalog": "DR-0400" }));
+    // A hole operation on the stock that already lists a hole of its own.
+    c.ok(
+        "add_hole_pattern",
+        json!({
+            "kind": "Drill", "tool": "DR-0400", "name": "H1", "diameter": 6.0, "depth": 10.0,
+            "pattern": { "points": [[-40.0, -40.0]] }
+        }),
+    );
+    assert_eq!(holes(&mut c, "drill").len(), 1, "the stock's own hole is listed");
+    let why = c.refused("add_picked_hole", json!({ "name": "H1", "at": wall_point(&all[0]), "model": model }));
+    assert!(why.contains("not the source"), "{why}");
+    assert!(why.contains("set the Source to it"), "the refusal names the switch: {why}");
+    assert!(why.contains(&model), "and the part to switch to: {why}");
+    assert_eq!(source(&mut c, "H1"), json!("stock"), "a refusal leaves the Source");
+    assert_eq!(holes(&mut c, "drill").len(), 1, "and the list as it was");
+}
